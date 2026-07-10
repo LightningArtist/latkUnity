@@ -1,13 +1,13 @@
-﻿using System.Collections;
+using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 
 public class QuillStroke : MonoBehaviour {
 
-    private LineRenderer ren;
+    private LatkStrokeRenderer ren;
 
 	private void Awake() {
-        ren = GetComponent<LineRenderer>();
+        ren = LatkStrokeRenderer.getOrAdd(gameObject);
 	}
 
 	public void init(List<Vector3> _positions, List<Color> _colors, List<float> _widths) {
@@ -15,11 +15,9 @@ public class QuillStroke : MonoBehaviour {
         float brushSize = _widths[(int) (_widths.Count / 2)];
         Color brushColor = _colors[(int) (_colors.Count / 2)];
 
-        
-        ren.positionCount = _positions.Count;
-        ren.SetPositions(_positions.ToArray());
-        ren.startWidth = ren.endWidth = brushSize;
-        ren.startColor = ren.endColor = brushColor;
+        ren.updateGeometry(_positions);
+        ren.setWidth(brushSize);
+        ren.setColors(brushColor, brushColor);
     }
 
 }

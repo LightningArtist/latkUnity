@@ -1,7 +1,6 @@
-﻿using UnityEngine;
+using UnityEngine;
 using System.Collections;
 using System.Collections.Generic;
-using System.Linq;
 
 public class LatkStroke : MonoBehaviour {
 
@@ -13,11 +12,23 @@ public class LatkStroke : MonoBehaviour {
     public float lifeTime = 5f;
     public bool selfDestruct = false;
 
-	public bool isDirty = true;
-	[HideInInspector] public LineRenderer lineRen;
+    // Setting this true wakes the stroke; it refreshes on the next Update and sleeps again,
+    // so clean strokes cost no per-frame work.
+    public bool isDirty {
+        get { return dirty; }
+        set {
+            dirty = value;
+            if (dirty) enabled = true;
+        }
+    }
+
+    [HideInInspector] public LatkStrokeRenderer strokeRen;
+    // Kept for backwards compatibility; null when a non-LineRenderer backend is used.
+    [HideInInspector] public LineRenderer lineRen;
 	[HideInInspector] public List<Vector3> points;
     [HideInInspector] public Material mat;
 
+    private bool dirty = true;
     private int colorID;
     private MaterialPropertyBlock block;
     private int splitReps = 2;
@@ -27,54 +38,38 @@ public class LatkStroke : MonoBehaviour {
     private MeshFilter mf;
     private Mesh mesh;
     private MeshRenderer meshRen;
-    private bool armSimplify = false;
 
     private void Awake() {
+        strokeRen = LatkStrokeRenderer.getOrAdd(gameObject);
         lineRen = GetComponent<LineRenderer>();
         colorID = Shader.PropertyToID("_Color");
-        block = new MaterialPropertyBlock();
-        try {
-            mf = GetComponent<MeshFilter>();
-            mesh = new Mesh();
-            meshRen = GetComponent<MeshRenderer>();
-        } catch (UnityException e) {
-            Debug.Log(e.Message);
-        }
+        mf = GetComponent<MeshFilter>();
+        meshRen = GetComponent<MeshRenderer>();
 
         simplifyTolerance = brushSize / 10f;
     }
 
     void Start() {
-		lineRen.enabled = false;
-        if (mat) lineRen.sharedMaterial = mat;
+        if (mat) strokeRen.setStrokeMaterial(mat);
         birthTime = Time.realtimeSinceStartup;
 	}
 
 	void Update() {
-		if (isDirty) refresh();
-        if (armSimplify) simplify();
+		if (dirty) refresh();
+        enabled = false;
 	}
 
 	public void refresh() {
-		if (lineRen != null) {
-			setBrushSize();
-			setBrushColor();
-		}
-
-		if (points != null) {
-            lineRen.enabled = points.Count > 1;
-            lineRen.positionCount = points.Count;
-            lineRen.SetPositions(points.ToArray());
-		}	
-
-		isDirty = false;
+        if (strokeRen != null) {
+            setBrushSize();
+            setBrushColor();
+            strokeRen.updateGeometry(points);
+        }
+		dirty = false;
 	}
 
     public void setPoints(List<Vector3> p) {
-        points = new List<Vector3>();
-        for (int i=0; i<p.Count; i++) {
-            points.Add(new Vector3(p[i].x, p[i].y, p[i].z));
-        }
+        points = new List<Vector3>(p);
     }
 
 	public void addPoint(Vector3 p) {
@@ -83,14 +78,12 @@ public class LatkStroke : MonoBehaviour {
 	}
 
 	public void setBrushSize() {
-        lineRen.startWidth = lineRen.endWidth = brushSize;
-        //lineRen.widthMultiplier = brushSize;
+        strokeRen.setWidth(brushSize);
     }
 
 	public void setBrushSize(float f) {
 		brushSize = f;
-        lineRen.startWidth = lineRen.endWidth = brushSize;
-        //lineRen.widthMultiplier = brushSize;
+        strokeRen.setWidth(brushSize);
     }
 
     public void setBrushColor() {
@@ -108,10 +101,12 @@ public class LatkStroke : MonoBehaviour {
 	}
 
 	public void brushMaterialColorChanger() {
-		if (lineRen) {
-            block.SetColor(colorID, changeBrightness(brushColor, brushBrightness));
-            lineRen.SetPropertyBlock(block);
-            if (meshRen) meshRen.SetPropertyBlock(block);
+        Color c = changeBrightness(brushColor, brushBrightness);
+        if (strokeRen != null) strokeRen.setColor(c);
+        if (meshRen) {
+            if (block == null) block = new MaterialPropertyBlock();
+            block.SetColor(colorID, c);
+            meshRen.SetPropertyBlock(block);
         }
 	}
 
@@ -178,13 +173,10 @@ public class LatkStroke : MonoBehaviour {
         isDirty = true;
     }
 
-    public void simplify() { 
-        lineRen.Simplify(simplifyTolerance);
-
-        Vector3[] temp = new Vector3[lineRen.positionCount];
-        lineRen.GetPositions(temp);
-        points = new List<Vector3>(temp);
-        armSimplify = false;
+    public void simplify() {
+        if (strokeRen != null && strokeRen.trySimplify(simplifyTolerance, points)) {
+            isDirty = true;
+        }
     }
 
     public void randomize(float spread) {
@@ -202,28 +194,21 @@ public class LatkStroke : MonoBehaviour {
     }
 
     public void fillMesh() {
-        StartCoroutine(generateFill());
+        if (mf != null) StartCoroutine(generateFill());
     }
 
     private IEnumerator generateFill() {
-        //List<Vector3> verticesList = new List<Vector3>(points);
-        //verticesList.Add(points[0]);
-        Vector3[] vertices = points.ToArray();// verticesList.ToArray();
-
-        //Vector2[] uvs = new Vector2[vertices.Length];
-        //for (int i=0; i<uvs.Length; i++) {
-            //uvs[i] = new Vector2(vertices[i].x, vertices[i].y);
-        //}
+        Vector3[] vertices = points.ToArray();
 
         LatkTriangulator tr = new LatkTriangulator(vertices);
         int[] triangles = tr.Triangulate();
+        if (mesh == null) mesh = new Mesh();
+        mesh.Clear();
         mesh.vertices = vertices;
         mesh.triangles = triangles;
-        //mesh.uv = uvs;
         mf.mesh = mesh;
 
         yield return null;
     }
-
 
 }

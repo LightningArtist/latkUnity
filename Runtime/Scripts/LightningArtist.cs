@@ -29,7 +29,9 @@ using UnityEngine;
 using UnityEngine.Networking;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Text;
 using SimpleJSON;
 using ICSharpCode.SharpZipLib.Core;
 using ICSharpCode.SharpZipLib.Zip;
@@ -78,6 +80,7 @@ public class LightningArtist : MonoBehaviour {
     public bool writePressure = false;
     public bool createFrameWithLayer = false;
     public bool newLayerOnRead = false;
+    public bool verbose = false;
 
     // NONE plays empty frames as empty. 
     // WRITE copies last good frame into empty frame (will save out). 
@@ -131,13 +134,26 @@ public class LightningArtist : MonoBehaviour {
 
     private Matrix4x4 transformMatrix;
     private Matrix4x4 cameraTransformMatrix;
+    private Camera mainCam;
+    private int statusFrame = -1;
+    private int statusFrameCount = -1;
+    private int statusLayer = -1;
+    private int statusLayerCount = -1;
+    private int statusLongestCount = -1;
+    private string lastShownStatus = null;
+
+    private Camera getMainCamera() {
+        if (mainCam == null) mainCam = Camera.main;
+        return mainCam;
+    }
 
     public void updateTransformMatrix() {
         transformMatrix = Matrix4x4.TRS(transform.position, transform.rotation, transform.localScale);
     }
 
     public void updateCameraTransformMatrix() {
-        cameraTransformMatrix = Matrix4x4.TRS(Camera.main.transform.position, Camera.main.transform.rotation, Camera.main.transform.localScale);
+        Transform camTransform = getMainCamera().transform;
+        cameraTransformMatrix = Matrix4x4.TRS(camTransform.position, camTransform.rotation, camTransform.localScale);
     }
 
     public Vector3 applyTransformMatrix(Vector3 p) {
@@ -187,8 +203,9 @@ public class LightningArtist : MonoBehaviour {
             if (useCollisions) updateCollision();
 
             for (int i = 0; i < layerList.Count; i++) {
-                if (layerList[i].frameList.Count > 0 && !layerList[i].frameList[layerList[i].currentFrame].isDuplicate) {
-                    layerList[i].previousFrame = layerList[i].currentFrame;
+                LatkLayer layer = layerList[i];
+                if (layer.frameList.Count > 0 && !layer.frameList[layer.currentFrame].isDuplicate) {
+                    layer.previousFrame = layer.currentFrame;
                 }
             }
 
@@ -212,18 +229,20 @@ public class LightningArtist : MonoBehaviour {
                     if (animVal > 1f) animVal = 1f;
 
                     for (int i = 0; i < layerList.Count; i++) {
+                        LatkLayer layer = layerList[i];
                         // ~ ~ ~ ~ ~
                         if (killStrokes) {
-                            if (layerList[i].frameList[layerList[i].currentFrame].brushStrokeList.Count > 0 && Time.realtimeSinceStartup > layerList[i].frameList[layerList[i].currentFrame].brushStrokeList[0].birthTime + strokeLife) {
+                            List<LatkStroke> strokes = layer.frameList[layer.currentFrame].brushStrokeList;
+                            if (strokes.Count > 0 && Time.realtimeSinceStartup > strokes[0].birthTime + strokeLife) {
                                 inputEraseFirstStroke();
                             }
                         }
                         // ~ ~ ~ ~ ~
-                        layerList[i].frameList[layerList[i].currentFrame].showFrame(false);
-                        layerList[i].currentFrame++;
+                        layer.frameList[layer.currentFrame].showFrame(false);
+                        layer.currentFrame++;
 
-                        if (layerList[i].currentFrame > layerList[i].frameList.Count - 1) {
-                            layerList[i].currentFrame = 0;
+                        if (layer.currentFrame > layer.frameList.Count - 1) {
+                            layer.currentFrame = 0;
 
                             if (i == longestLayer) {
                                 animVal = 0f;
@@ -236,11 +255,11 @@ public class LightningArtist : MonoBehaviour {
                             }
                         }
 
-                        if (fillEmptyMethod == FillEmptyMethod.DISPLAY && layerList[i].frameList[layerList[i].currentFrame].isDuplicate) {
-                            layerList[i].frameList[layerList[i].previousFrame].showFrame(true);
+                        if (fillEmptyMethod == FillEmptyMethod.DISPLAY && layer.frameList[layer.currentFrame].isDuplicate) {
+                            layer.frameList[layer.previousFrame].showFrame(true);
                         } else {
-                            layerList[i].frameList[layerList[i].previousFrame].showFrame(false);
-                            layerList[i].frameList[layerList[i].currentFrame].showFrame(true);
+                            layer.frameList[layer.previousFrame].showFrame(false);
+                            layer.frameList[layer.currentFrame].showFrame(true);
                         }
                     }
                 }
@@ -252,24 +271,23 @@ public class LightningArtist : MonoBehaviour {
 
             // ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~
 
-            //try {
             if (isDrawing) {
                 if (minDistance > 0f) {
-                    if (isDrawing && Vector3.Distance(lastTargetPos, target.position) > minDistance) buildStroke();
+                    if ((lastTargetPos - target.position).sqrMagnitude > minDistance * minDistance) buildStroke();
                 } else {
                     buildStroke();
                 }
             }
-            //} catch (System.Exception e) {
-                //Debug.Log(e.Data);
-            //}
 
             if (clicked && !isDrawing) {
                 beginStroke();
-                if (!useCollisions && drawWhilePlaying && isPlaying && layerList[currentLayer].frameList.Count > 1 && layerList[currentLayer].frameList[layerList[currentLayer].previousFrame].brushStrokeList.Count > 0) {
-                    LatkStroke lastStroke = layerList[currentLayer].frameList[layerList[currentLayer].previousFrame].brushStrokeList[layerList[currentLayer].frameList[layerList[currentLayer].previousFrame].brushStrokeList.Count - 1];
+                LatkLayer layer = layerList[currentLayer];
+                if (!useCollisions && drawWhilePlaying && isPlaying && layer.frameList.Count > 1 && layer.frameList[layer.previousFrame].brushStrokeList.Count > 0) {
+                    List<LatkStroke> prevStrokes = layer.frameList[layer.previousFrame].brushStrokeList;
+                    LatkStroke lastStroke = prevStrokes[prevStrokes.Count - 1];
+                    LatkStroke newStroke = getLastStroke();
                     for (int pts = lastStroke.points.Count / drawTrailLength; pts < lastStroke.points.Count - 1; pts++) {
-                        layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.Count - 1].points.Add(lastStroke.points[pts]);
+                        newStroke.points.Add(lastStroke.points[pts]);
                     }
                 }
             }
@@ -278,16 +296,36 @@ public class LightningArtist : MonoBehaviour {
                 endStroke();
             }
 
-            statusText = "frame " + (layerList[currentLayer].currentFrame + 1) + " / " + layerList[currentLayer].frameList.Count;
-
-            if (layerList.Count > 1) statusText = "" + (currentLayer + 1) + ". " + statusText;
-
-            if (layerList[currentLayer].frameList.Count < layerList[longestLayer].frameList.Count) statusText += " (" + layerList[longestLayer].frameList.Count + ")";
+            updateStatusText();
         }
 
         lastTargetPos = target.position;
 
-        if (textMesh != null) textMesh.text = statusText;
+        if (textMesh != null && statusText != lastShownStatus) {
+            textMesh.text = statusText;
+            lastShownStatus = statusText;
+        }
+    }
+
+    // Rebuild the status string only when its inputs change, to avoid per-frame allocations.
+    void updateStatusText() {
+        LatkLayer layer = layerList[currentLayer];
+        int longestCount = layerList[longestLayer].frameList.Count;
+
+        if (layer.currentFrame == statusFrame && layer.frameList.Count == statusFrameCount &&
+            currentLayer == statusLayer && layerList.Count == statusLayerCount && longestCount == statusLongestCount) {
+            return;
+        }
+
+        statusFrame = layer.currentFrame;
+        statusFrameCount = layer.frameList.Count;
+        statusLayer = currentLayer;
+        statusLayerCount = layerList.Count;
+        statusLongestCount = longestCount;
+
+        statusText = "frame " + (layer.currentFrame + 1) + " / " + layer.frameList.Count;
+        if (layerList.Count > 1) statusText = "" + (currentLayer + 1) + ". " + statusText;
+        if (layer.frameList.Count < longestCount) statusText += " (" + longestCount + ")";
     }
 
     int getLongestLayer() {
@@ -300,29 +338,31 @@ public class LightningArtist : MonoBehaviour {
 
     void beginStroke() {
         if (useCollisions) {
-            lastHit = Vector3.zero; 
+            lastHit = Vector3.zero;
         }
         if (!drawWhilePlaying) isPlaying = false;
         isDrawing = true;
         instantiateStroke(mainColor);
-        layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.Count - 1].setBrushColor(mainColor);
+        getLastStroke().setBrushColor(mainColor);
     }
 
     void buildStroke() {
+        LatkStroke stroke = getLastStroke();
         if (useCollisions) {
             Vector3 p = getCollision();
             if (blockCollisions(p)) return;
-            layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.Count - 1].points.Add(p);
+            stroke.points.Add(p);
         } else {
-            layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.Count - 1].points.Add(target.position);
+            stroke.points.Add(target.position);
         }
-        layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.Count - 1].isDirty = true;
+        stroke.isDirty = true;
     }
 
     void endStroke() {
         if (!isPlaying) {
-            if (fillMeshStrokes) layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.Count - 1].fillMesh();
-            if (refineStrokes) layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.Count - 1].refine();
+            LatkStroke stroke = getLastStroke();
+            if (fillMeshStrokes) stroke.fillMesh();
+            if (refineStrokes) stroke.refine();
         }
         isDrawing = false;
     }
@@ -344,7 +384,7 @@ public class LightningArtist : MonoBehaviour {
 
         for (int i = 0; i < numStrokes; i++) {
             instantiateStroke(mainColor);
-            randomStroke(layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.Count - 1], numSegments, range);
+            randomStroke(getLastStroke(), numSegments, range);
         }
     }
 
@@ -373,7 +413,7 @@ public class LightningArtist : MonoBehaviour {
 
     void frameMotor(int index) {
         for (int i = 0; i < layerList.Count; i++) {
-            Debug.Log("Layer " + i + ", frame " + layerList[i].currentFrame);
+            if (verbose) Debug.Log("Layer " + i + ", frame " + layerList[i].currentFrame);
             if (layerList[i].frameList.Count > 0) {
                 layerList[i].frameList[layerList[i].currentFrame].showFrame(false);
 
@@ -401,7 +441,7 @@ public class LightningArtist : MonoBehaviour {
                 diff = layerList[i].currentFrame - index;
             }
 
-            Debug.Log("currentFrame: " + layerList[i].currentFrame + "   index: " + index + "   diff: " + diff);
+            if (verbose) Debug.Log("currentFrame: " + layerList[i].currentFrame + "   index: " + index + "   diff: " + diff);
             changeFrame(diff);
         }
     }
@@ -426,7 +466,7 @@ public class LightningArtist : MonoBehaviour {
         if (!_b) layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].showFrame(true);
     }
 
-    void instantiateStroke(Color c) {
+    LatkStroke createStroke(Color c) {
         LatkStroke b = Instantiate(brushPrefab);
         if (brushMat[(int)brushMode]) b.mat = brushMat[(int)brushMode];
         b.brushSize = brushSize;
@@ -436,38 +476,25 @@ public class LightningArtist : MonoBehaviour {
         } else {
             b.brushEndColor = c;
         }
-        b.transform.SetParent(layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].transform);
-        layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.Add(b);
+        b.transform.SetParent(getLastFrame().transform);
+        return b;
+    }
+
+    void instantiateStroke(Color c) {
+        LatkStroke b = createStroke(c);
+        getLastFrame().brushStrokeList.Add(b);
     }
 
     public void inputInstantiateStroke(Color c, List<Vector3> points) {
-        LatkStroke b = Instantiate(brushPrefab);
+        LatkStroke b = createStroke(c);
         b.points = points;
-        if (brushMat[(int)brushMode]) b.mat = brushMat[(int)brushMode];
-        b.brushSize = brushSize;
-        b.brushColor = c;
-        if (useEndColor) {
-            b.brushEndColor = endColor;
-        } else {
-            b.brushEndColor = c;
-        }
-        b.transform.SetParent(layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].transform);
-        layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.Add(b);
+        getLastFrame().brushStrokeList.Add(b);
     }
 
 	public void inputInstantiateStrokeHead(Color c, List<Vector3> points) {
-		LatkStroke b = Instantiate(brushPrefab);
-		b.points = points;
-		if (brushMat[(int)brushMode]) b.mat = brushMat[(int)brushMode];
-		b.brushSize = brushSize;
-		b.brushColor = c;
-		if (useEndColor) {
-			b.brushEndColor = endColor;
-		} else {
-			b.brushEndColor = c;
-		}
-		b.transform.SetParent(layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].transform);
-		layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.Insert(0, b);
+        LatkStroke b = createStroke(c);
+        b.points = points;
+        getLastFrame().brushStrokeList.Insert(0, b);
 	}
 
     void instantiateFrame() {
@@ -481,7 +508,7 @@ public class LightningArtist : MonoBehaviour {
         LatkLayer l = Instantiate(layerPrefab);
         l.transform.SetParent(transform);
         layerList.Add(l);
-        Debug.Log("layerList has " + layerList.Count + " layers.");
+        if (verbose) Debug.Log("layerList has " + layerList.Count + " layers.");
     }
 
     void getBrushSizeRange() {
@@ -561,67 +588,72 @@ public class LightningArtist : MonoBehaviour {
             jsonNode = JSON.Parse(www.downloadHandler.text);
         }
 
-        for (int f = 0; f < jsonNode["grease_pencil"][0]["layers"].Count; f++) {
+        JSONNode layersNode = jsonNode["grease_pencil"][0]["layers"];
+        int totalFrames = layersNode[0]["frames"].Count;
+
+        for (int f = 0; f < layersNode.Count; f++) {
             instantiateLayer();
             currentLayer = f;
-            layerList[currentLayer].info = jsonNode["grease_pencil"][0]["layers"][f]["name"];
-            for (int h = 0; h < jsonNode["grease_pencil"][0]["layers"][f]["frames"].Count; h++) {
-                Debug.Log("Starting frame " + (layerList[currentLayer].currentFrame + 1) + ".");
+            LatkLayer layer = layerList[currentLayer];
+            JSONNode layerNode = layersNode[f];
+            layer.info = layerNode["name"];
+            JSONNode framesNode = layerNode["frames"];
+
+            for (int h = 0; h < framesNode.Count; h++) {
+                if (verbose) Debug.Log("Starting frame " + (layer.currentFrame + 1) + ".");
                 instantiateFrame();
-                layerList[currentLayer].currentFrame = h;
+                layer.currentFrame = h;
+                JSONNode frameNode = framesNode[h];
 
                 try {
-                    float px = jsonNode["grease_pencil"][0]["layers"][f]["frames"][h]["parent_location"][0].AsFloat / 10f;
-                    float py = jsonNode["grease_pencil"][0]["layers"][f]["frames"][h]["parent_location"][2].AsFloat / 10f;
-                    float pz = jsonNode["grease_pencil"][0]["layers"][f]["frames"][h]["parent_location"][1].AsFloat / 10f;
-                    layerList[currentLayer].frameList[h].parentPos = new Vector3(px, py, pz);
+                    JSONNode parentLocation = frameNode["parent_location"];
+                    float px = parentLocation[0].AsFloat / 10f;
+                    float py = parentLocation[2].AsFloat / 10f;
+                    float pz = parentLocation[1].AsFloat / 10f;
+                    layer.frameList[h].parentPos = new Vector3(px, py, pz);
                 } catch (UnityException e) {
                     Debug.Log(e.Message);
                 }
 
-                for (int i = 0; i < jsonNode["grease_pencil"][0]["layers"][f]["frames"][h]["strokes"].Count; i++) {
-                    float r = jsonNode["grease_pencil"][0]["layers"][f]["frames"][h]["strokes"][i]["color"][0].AsFloat;
-                    float g = jsonNode["grease_pencil"][0]["layers"][f]["frames"][h]["strokes"][i]["color"][1].AsFloat;
-                    float b = jsonNode["grease_pencil"][0]["layers"][f]["frames"][h]["strokes"][i]["color"][2].AsFloat;
-                    Color c = new Color(r, g, b);
+                JSONNode strokesNode = frameNode["strokes"];
+                for (int i = 0; i < strokesNode.Count; i++) {
+                    JSONNode strokeNode = strokesNode[i];
+                    JSONNode colorNode = strokeNode["color"];
+                    Color c = new Color(colorNode[0].AsFloat, colorNode[1].AsFloat, colorNode[2].AsFloat);
 
                     instantiateStroke(c);
-                    for (int j = 0; j < jsonNode["grease_pencil"][0]["layers"][f]["frames"][h]["strokes"][i]["points"].Count; j++) {
-                        float x = jsonNode["grease_pencil"][0]["layers"][f]["frames"][h]["strokes"][i]["points"][j]["co"][0].AsFloat;
-                        float y = jsonNode["grease_pencil"][0]["layers"][f]["frames"][h]["strokes"][i]["points"][j]["co"][1].AsFloat;
-                        float z = jsonNode["grease_pencil"][0]["layers"][f]["frames"][h]["strokes"][i]["points"][j]["co"][2].AsFloat;
-
-                        Vector3 p = applyTransformMatrix(new Vector3(x, y, z));
-
-                        layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.Count - 1].points.Add(p);
+                    LatkStroke stroke = getLastStroke();
+                    JSONNode pointsNode = strokeNode["points"];
+                    int pointCount = pointsNode.Count;
+                    if (stroke.points.Capacity < pointCount) stroke.points.Capacity = pointCount;
+                    for (int j = 0; j < pointCount; j++) {
+                        JSONNode co = pointsNode[j]["co"];
+                        Vector3 p = applyTransformMatrix(new Vector3(co[0].AsFloat, co[1].AsFloat, co[2].AsFloat));
+                        stroke.points.Add(p);
                     }
 
-                    Debug.Log("Adding frame " + (layerList[currentLayer].currentFrame + 1) + ": stroke " + (i + 1) + " of " + layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.Count + ".");
+                    if (verbose) Debug.Log("Adding frame " + (layer.currentFrame + 1) + ": stroke " + (i + 1) + " of " + strokesNode.Count + ".");
                 }
-                statusText = "READING " + (layerList[currentLayer].currentFrame + 1) + " / " + jsonNode["grease_pencil"][0]["layers"][0]["frames"].Count;
-                Debug.Log("Ending frame " + (layerList[currentLayer].currentFrame + 1) + ".");
+                statusText = "READING " + (layer.currentFrame + 1) + " / " + totalFrames;
+                if (verbose) Debug.Log("Ending frame " + (layer.currentFrame + 1) + ".");
                 yield return new WaitForSeconds(consoleUpdateInterval);
             }
 
 
-            for (int h = 0; h < layerList[currentLayer].frameList.Count; h++) {
-                layerList[currentLayer].currentFrame = h;
-                layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].isDirty = true;
-                if (checkEmptyFrame(layerList[currentLayer].currentFrame)) {
+            for (int h = 0; h < layer.frameList.Count; h++) {
+                layer.currentFrame = h;
+                layer.frameList[h].isDirty = true;
+                if (checkEmptyFrame(h)) {
                     if (fillEmptyMethod == FillEmptyMethod.WRITE) {
-                        copyFramePointsForward(layerList[currentLayer].currentFrame);
+                        copyFramePointsForward(h);
                     }
                 }
             }
 
-            layerList[currentLayer].currentFrame = 0;
+            layer.currentFrame = 0;
 
-            for (int h = 0; h < layerList[currentLayer].frameList.Count; h++) {
-                if (h != layerList[currentLayer].currentFrame) {
-                    layerList[currentLayer].frameList[h].showFrame(false);
-                } else {
-                    layerList[currentLayer].frameList[h].showFrame(true);
-                }
+            for (int h = 0; h < layer.frameList.Count; h++) {
+                layer.frameList[h].showFrame(h == layer.currentFrame);
             }
         }
 
@@ -632,6 +664,7 @@ public class LightningArtist : MonoBehaviour {
         }
 
         Debug.Log("*** Read " + url);
+        statusFrame = -1; // force the status text to rebuild
         isReadingFile = false;
         if (playOnStart) isPlaying = true;
     }
@@ -644,119 +677,105 @@ public class LightningArtist : MonoBehaviour {
         Debug.Log("Found extension " + ext);
         bool useZip = (ext == ".latk" || ext == ".zip");
 
-        List<string> FINAL_LAYER_LIST = new List<string>();
-
         if (writePressure) getBrushSizeRange();
+
+        StringBuilder sb = new StringBuilder();
+        sb.Append("{\n");
+        sb.Append("\t\"creator\": \"unity\",\n");
+        sb.Append("\t\"grease_pencil\":[\n");
+        sb.Append("\t\t{\n");
+        sb.Append("\t\t\t\"layers\":[\n");
 
         for (int hh = 0; hh < layerList.Count; hh++) {
             currentLayer = hh;
+            LatkLayer layer = layerList[currentLayer];
 
-            List<string> sb = new List<string>();
-            List<string> sbHeader = new List<string>();
-            sbHeader.Add("\t\t\t\t\t\"frames\":[");
-            sb.Add(string.Join("\n", sbHeader.ToArray()));
+            sb.Append("\t\t\t\t{\n");
+            if (layer.info != null && layer.info != "") {
+                sb.Append("\t\t\t\t\t\"name\": \"").Append(layer.info).Append("\",\n");
+            } else {
+                sb.Append("\t\t\t\t\t\"name\": \"UnityLayer ").Append(currentLayer + 1).Append("\",\n");
+            }
 
-            for (int h = 0; h < layerList[currentLayer].frameList.Count; h++) {
-                Debug.Log("Starting frame " + (layerList[currentLayer].currentFrame + 1) + ".");
-                layerList[currentLayer].currentFrame = h;
+            sb.Append("\t\t\t\t\t\"frames\":[\n");
 
-                List<string> sbbHeader = new List<string>();
-                sbbHeader.Add("\t\t\t\t\t\t{");
-                sbbHeader.Add("\t\t\t\t\t\t\t\"strokes\":[");
-                sb.Add(string.Join("\n", sbbHeader.ToArray()));
-                for (int i = 0; i < layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.Count; i++) {
-                    List<string> sbb = new List<string>();
-                    sbb.Add("\t\t\t\t\t\t\t\t{");
-                    float r = layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].brushColor.r;
-                    float g = layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].brushColor.g;
-                    float b = layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].brushColor.b;
-                    sbb.Add("\t\t\t\t\t\t\t\t\t\"color\":[" + r + ", " + g + ", " + b + "],");
+            for (int h = 0; h < layer.frameList.Count; h++) {
+                if (verbose) Debug.Log("Starting frame " + (layer.currentFrame + 1) + ".");
+                layer.currentFrame = h;
+                List<LatkStroke> strokes = layer.frameList[h].brushStrokeList;
 
-                    if (layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].points.Count > 0) {
-                        sbb.Add("\t\t\t\t\t\t\t\t\t\"points\":[");
-                        for (int j = 0; j < layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].points.Count; j++) {
-                            Vector3 pt = layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].transform.TransformPoint(layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].points[j]);
-                            float x = pt.x;
-                            float y = pt.y;
-                            float z = pt.z;
+                sb.Append("\t\t\t\t\t\t{\n");
+                sb.Append("\t\t\t\t\t\t\t\"strokes\":[\n");
+                for (int i = 0; i < strokes.Count; i++) {
+                    LatkStroke stroke = strokes[i];
+                    sb.Append("\t\t\t\t\t\t\t\t{\n");
+                    Color color = stroke.brushColor;
+                    sb.Append("\t\t\t\t\t\t\t\t\t\"color\":[");
+                    sb.Append(color.r.ToString(CultureInfo.InvariantCulture)).Append(", ");
+                    sb.Append(color.g.ToString(CultureInfo.InvariantCulture)).Append(", ");
+                    sb.Append(color.b.ToString(CultureInfo.InvariantCulture)).Append("],\n");
 
-                            string pressureVal = "1";
-                            if (writePressure) pressureVal = "" + getNormalizedBrushSize(layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].brushSize);
+                    if (stroke.points.Count > 0) {
+                        string pressureVal = "1";
+                        if (writePressure) pressureVal = getNormalizedBrushSize(stroke.brushSize).ToString(CultureInfo.InvariantCulture);
 
-                            if (j == layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].points.Count - 1) {
-                                sbb.Add("\t\t\t\t\t\t\t\t\t\t{\"co\":[" + x + ", " + y + ", " + z + "], \"pressure\":" + pressureVal + ", \"strength\":1}");
-                                sbb.Add("\t\t\t\t\t\t\t\t\t]");
+                        sb.Append("\t\t\t\t\t\t\t\t\t\"points\":[\n");
+                        for (int j = 0; j < stroke.points.Count; j++) {
+                            Vector3 pt = stroke.transform.TransformPoint(stroke.points[j]);
+
+                            sb.Append("\t\t\t\t\t\t\t\t\t\t{\"co\":[");
+                            sb.Append(pt.x.ToString(CultureInfo.InvariantCulture)).Append(", ");
+                            sb.Append(pt.y.ToString(CultureInfo.InvariantCulture)).Append(", ");
+                            sb.Append(pt.z.ToString(CultureInfo.InvariantCulture));
+                            sb.Append("], \"pressure\":").Append(pressureVal).Append(", \"strength\":1}");
+
+                            if (j == stroke.points.Count - 1) {
+                                sb.Append("\n\t\t\t\t\t\t\t\t\t]\n");
                             } else {
-                                sbb.Add("\t\t\t\t\t\t\t\t\t\t{\"co\":[" + x + ", " + y + ", " + z + "], \"pressure\":" + pressureVal + ", \"strength\":1},");
+                                sb.Append(",\n");
                             }
                         }
                     } else {
-                        sbb.Add("\t\t\t\t\t\t\t\t\t\"points\":[]");
+                        sb.Append("\t\t\t\t\t\t\t\t\t\"points\":[]\n");
                     }
 
-                    if (i == layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.Count - 1) {
-                        sbb.Add("\t\t\t\t\t\t\t\t}");
+                    if (i == strokes.Count - 1) {
+                        sb.Append("\t\t\t\t\t\t\t\t}\n");
                     } else {
-                        sbb.Add("\t\t\t\t\t\t\t\t},");
+                        sb.Append("\t\t\t\t\t\t\t\t},\n");
                     }
 
-                    Debug.Log("Adding frame " + (layerList[currentLayer].currentFrame + 1) + ": stroke " + (i + 1) + " of " + layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.Count + ".");
-
-                    sb.Add(string.Join("\n", sbb.ToArray()));
+                    if (verbose) Debug.Log("Adding frame " + (layer.currentFrame + 1) + ": stroke " + (i + 1) + " of " + strokes.Count + ".");
                 }
 
-                statusText = "WRITING " + (layerList[currentLayer].currentFrame + 1) + " / " + layerList[currentLayer].frameList.Count;
-                Debug.Log("Ending frame " + (layerList[currentLayer].currentFrame + 1) + ".");
+                statusText = "WRITING " + (layer.currentFrame + 1) + " / " + layer.frameList.Count;
+                if (verbose) Debug.Log("Ending frame " + (layer.currentFrame + 1) + ".");
                 yield return new WaitForSeconds(consoleUpdateInterval);
 
-                List<string> sbFooter = new List<string>();
-                if (h == layerList[currentLayer].frameList.Count - 1) {
-                    sbFooter.Add("\t\t\t\t\t\t\t]");
-                    sbFooter.Add("\t\t\t\t\t\t}");
+                sb.Append("\t\t\t\t\t\t\t]\n");
+                if (h == layer.frameList.Count - 1) {
+                    sb.Append("\t\t\t\t\t\t}\n");
                 } else {
-                    sbFooter.Add("\t\t\t\t\t\t\t]");
-                    sbFooter.Add("\t\t\t\t\t\t},");
+                    sb.Append("\t\t\t\t\t\t},\n");
                 }
-                sb.Add(string.Join("\n", sbFooter.ToArray()));
             }
 
-            FINAL_LAYER_LIST.Add(string.Join("\n", sb.ToArray()));
+            sb.Append("\t\t\t\t\t]\n");
+            if (currentLayer < layerList.Count - 1) {
+                sb.Append("\t\t\t\t},\n");
+            } else {
+                sb.Append("\t\t\t\t}\n");
+            }
         }
 
         yield return new WaitForSeconds(consoleUpdateInterval);
         Debug.Log("+++ Parsing finished. Begin file writing.");
         yield return new WaitForSeconds(consoleUpdateInterval);
 
-        List<string> s = new List<string>();
-        s.Add("{");
-        s.Add("\t\"creator\": \"unity\",");
-        s.Add("\t\"grease_pencil\":[");
-        s.Add("\t\t{");
-        s.Add("\t\t\t\"layers\":[");
-
-        for (int i = 0; i < layerList.Count; i++) {
-            currentLayer = i;
-
-            s.Add("\t\t\t\t{");
-            if (layerList[currentLayer].info != null && layerList[currentLayer].info != "") {
-                s.Add("\t\t\t\t\t\"name\": \"" + layerList[currentLayer].info + "\",");
-            } else {
-                s.Add("\t\t\t\t\t\"name\": \"UnityLayer " + (currentLayer + 1) + "\",");
-            }
-
-            s.Add(FINAL_LAYER_LIST[currentLayer]);
-
-            s.Add("\t\t\t\t\t]");
-            if (currentLayer < layerList.Count - 1) {
-                s.Add("\t\t\t\t},");
-            } else {
-                s.Add("\t\t\t\t}");
-            }
-        }
-        s.Add("            ]"); // end layers
-        s.Add("        }");
-        s.Add("    ]");
-        s.Add("}");
+        sb.Append("            ]\n"); // end layers
+        sb.Append("        }\n");
+        sb.Append("    ]\n");
+        sb.Append("}");
 
         url = "";
         string tempName = "";
@@ -783,69 +802,83 @@ public class LightningArtist : MonoBehaviour {
 		url = Path.Combine(Application.persistentDataPath, tempName);
 #endif
 
+        string output = sb.ToString();
         if (useZip) {
-            saveJsonAsZip(url, tempName, string.Join("\n", s.ToArray()));
+            saveJsonAsZip(url, tempName, output);
         } else {
-            File.WriteAllText(url, string.Join("\n", s.ToArray()));
+            File.WriteAllText(url, output);
         }
 
         Debug.Log("*** Wrote " + url);
+        statusFrame = -1; // force the status text to rebuild
         isWritingFile = false;
 
         yield return null;
     }
 
     void doErase() {
+        List<LatkStroke> strokes = getLastFrame().brushStrokeList;
+        float sqrEraseRange = eraseRange * eraseRange;
         int strokeToDelete = -1;
 
-        for (int i = 0; i < layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.Count; i++) {
-            bool foundStroke = false;
-            Vector3 t = layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].transform.InverseTransformPoint(target.position);
+        // scan back to front so the newest matching stroke wins, then stop
+        for (int i = strokes.Count - 1; i >= 0 && strokeToDelete == -1; i--) {
+            Vector3 t = strokes[i].transform.InverseTransformPoint(target.position);
 
-            for (int j = 0; j < layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].points.Count; j++) {
-                if (!foundStroke && Vector3.Distance(layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].points[j], t) < eraseRange) {
+            for (int j = 0; j < strokes[i].points.Count; j++) {
+                if ((strokes[i].points[j] - t).sqrMagnitude < sqrEraseRange) {
                     strokeToDelete = i;
-                    foundStroke = true;
+                    break;
                 }
             }
         }
 
         if (strokeToDelete > -1) {
-            Destroy(layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[strokeToDelete].gameObject);
-            layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.RemoveAt(strokeToDelete);
+            Destroy(strokes[strokeToDelete].gameObject);
+            strokes.RemoveAt(strokeToDelete);
         }
     }
 
     void eraseLastStroke() {
-        Destroy(layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.Count - 1].gameObject);
-        layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.RemoveAt(layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.Count - 1);
+        List<LatkStroke> strokes = getLastFrame().brushStrokeList;
+        Destroy(strokes[strokes.Count - 1].gameObject);
+        strokes.RemoveAt(strokes.Count - 1);
     }
 
     void eraseFirstStroke() {
-        Destroy(layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[0].gameObject);
-        layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.RemoveAt(0);
+        List<LatkStroke> strokes = getLastFrame().brushStrokeList;
+        Destroy(strokes[0].gameObject);
+        strokes.RemoveAt(0);
     }
 
     void doPush() {
-        for (int i = 0; i < layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.Count; i++) {
-            Vector3 t = layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].transform.InverseTransformPoint(target.position);
+        List<LatkStroke> strokes = getLastFrame().brushStrokeList;
+        float sqrPushRange = pushRange * pushRange;
 
-            for (int j = 0; j < layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].points.Count; j++) {
-                if (Vector3.Distance(layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].points[j], t) < pushRange) {
-                    layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].points[j] = Vector3.Lerp(layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].points[j], t, pushSpeed);
-                    layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].isDirty = true;
+        for (int i = 0; i < strokes.Count; i++) {
+            LatkStroke stroke = strokes[i];
+            Vector3 t = stroke.transform.InverseTransformPoint(target.position);
+
+            for (int j = 0; j < stroke.points.Count; j++) {
+                if ((stroke.points[j] - t).sqrMagnitude < sqrPushRange) {
+                    stroke.points[j] = Vector3.Lerp(stroke.points[j], t, pushSpeed);
+                    stroke.isDirty = true;
                 }
             }
         }
     }
 
     void doColorPick() {
-        for (int i = 0; i < layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList.Count; i++) {
-            Vector3 t = layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].transform.InverseTransformPoint(target.position);
+        List<LatkStroke> strokes = getLastFrame().brushStrokeList;
+        float sqrColorPickRange = colorPickRange * colorPickRange;
 
-            for (int j = 0; j < layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].points.Count; j++) {
-                if (Vector3.Distance(layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].points[j], t) < colorPickRange) {
-                    mainColor = new Color(layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].brushColor.r, layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].brushColor.g, layerList[currentLayer].frameList[layerList[currentLayer].currentFrame].brushStrokeList[i].brushColor.b);
+        for (int i = 0; i < strokes.Count; i++) {
+            LatkStroke stroke = strokes[i];
+            Vector3 t = stroke.transform.InverseTransformPoint(target.position);
+
+            for (int j = 0; j < stroke.points.Count; j++) {
+                if ((stroke.points[j] - t).sqrMagnitude < sqrColorPickRange) {
+                    mainColor = new Color(stroke.brushColor.r, stroke.brushColor.g, stroke.brushColor.b);
                 }
             }
         }
@@ -859,7 +892,7 @@ public class LightningArtist : MonoBehaviour {
     bool checkEmptyFrame(int _index) {
         if (_index > 0 && layerList[currentLayer].frameList[_index].brushStrokeList.Count == 0) {
             layerList[currentLayer].frameList[_index].isDuplicate = true;
-            Debug.Log("Empty frame " + _index);
+            if (verbose) Debug.Log("Empty frame " + _index);
         } else {
             layerList[currentLayer].frameList[_index].isDuplicate = false;
         }
@@ -867,19 +900,22 @@ public class LightningArtist : MonoBehaviour {
     }
 
     void copyFramePointsForward(int index) {
-        Debug.Log("Before copy (" + index + "): " + layerList[currentLayer].frameList[index - 1].brushStrokeList.Count + " " + layerList[currentLayer].frameList[index].brushStrokeList.Count);
-        for (int i = 0; i < layerList[currentLayer].frameList[index - 1].brushStrokeList.Count; i++) {
+        List<LatkStroke> prevStrokes = layerList[currentLayer].frameList[index - 1].brushStrokeList;
+        List<LatkStroke> newStrokes = layerList[currentLayer].frameList[index].brushStrokeList;
+        if (verbose) Debug.Log("Before copy (" + index + "): " + prevStrokes.Count + " " + newStrokes.Count);
+        for (int i = 0; i < prevStrokes.Count; i++) {
+            LatkStroke prevStroke = prevStrokes[i];
             instantiateStroke(mainColor);
-            List<Vector3> newPoints = new List<Vector3>();
-            for (int j=0; j< layerList[currentLayer].frameList[index - 1].brushStrokeList[i].points.Count; j++) {
-                newPoints.Add(layerList[currentLayer].frameList[index - 1].brushStrokeList[i].transform.TransformPoint(layerList[currentLayer].frameList[index - 1].brushStrokeList[i].points[j]));
+            List<Vector3> newPoints = new List<Vector3>(prevStroke.points.Count);
+            for (int j = 0; j < prevStroke.points.Count; j++) {
+                newPoints.Add(prevStroke.transform.TransformPoint(prevStroke.points[j]));
             }
-            layerList[currentLayer].frameList[index].brushStrokeList[i].setPoints(newPoints);
-            layerList[currentLayer].frameList[index].brushStrokeList[i].setBrushSize(layerList[currentLayer].frameList[index - 1].brushStrokeList[i].brushSize);
-            layerList[currentLayer].frameList[index].brushStrokeList[i].setBrushColor(layerList[currentLayer].frameList[index - 1].brushStrokeList[i].brushColor);
-            layerList[currentLayer].frameList[index].brushStrokeList[i].isDirty = true;
+            newStrokes[i].setPoints(newPoints);
+            newStrokes[i].setBrushSize(prevStroke.brushSize);
+            newStrokes[i].setBrushColor(prevStroke.brushColor);
+            newStrokes[i].isDirty = true;
         }
-        Debug.Log("After copy (" + index + "): " + layerList[currentLayer].frameList[index - 1].brushStrokeList.Count + " " + layerList[currentLayer].frameList[index].brushStrokeList.Count);
+        if (verbose) Debug.Log("After copy (" + index + "): " + prevStrokes.Count + " " + newStrokes.Count);
     }
 
     // ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ 
@@ -1090,7 +1126,7 @@ public class LightningArtist : MonoBehaviour {
     public Vector3 getCollision() {
         if (thisHit != Vector3.zero) {
             if (lastHit == Vector3.zero || Vector3.Distance(thisHit, lastHit) < 10f) {// brushSize) {
-                lastHit = Vector3.Lerp(thisHit, Camera.main.transform.position, 0.02f);
+                lastHit = Vector3.Lerp(thisHit, getMainCamera().transform.position, 0.02f);
                 return lastHit;
             } else {
                 return Vector3.zero;
@@ -1148,7 +1184,7 @@ public class LightningArtist : MonoBehaviour {
                 Stream zippedStream = zipFile.GetInputStream(entry);
                 StreamReader read = new StreamReader(zippedStream, true);
                 string json = read.ReadToEnd();
-                Debug.Log(json);
+                if (verbose) Debug.Log(json);
                 return JSON.Parse(json);
             }
         }

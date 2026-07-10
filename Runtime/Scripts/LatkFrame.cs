@@ -1,4 +1,4 @@
-﻿using UnityEngine;
+using UnityEngine;
 using System.Collections;
 using System.Collections.Generic;
 
@@ -9,25 +9,31 @@ public class LatkFrame : MonoBehaviour {
 
     [HideInInspector] public List<LatkStroke> brushStrokeList;
 	[HideInInspector] public bool isDuplicate = false;
-	[HideInInspector] public bool isDirty = false;
 
-    private void Awake() {
-        //parentLayer = transform.parent.GetComponent<LatkLayer>();
+    // Setting this true wakes the frame; it refreshes on the next Update and sleeps again,
+    // so clean frames cost no per-frame work.
+    public bool isDirty {
+        get { return dirty; }
+        set {
+            dirty = value;
+            if (dirty) enabled = true;
+        }
     }
 
+    private bool dirty = false;
+
     private void Update() {
-		if (isDirty) refresh();
+		if (dirty) refresh();
+        enabled = false;
 	}
 
 	public void showFrame(bool _b) {
 		for (int i = 0; i < brushStrokeList.Count; i++) {
 			brushStrokeList[i].gameObject.SetActive(_b);
-			brushStrokeList[i].isDirty = isDirty;
+			brushStrokeList[i].isDirty = dirty;
 		}
 
-        //parentLayer.parentPos = new Vector3(parentPos.x, parentPos.y, parentPos.z);
-
-        isDirty = false;
+        dirty = false;
 	}
 
 	public void refresh() {
@@ -37,9 +43,7 @@ public class LatkFrame : MonoBehaviour {
 			}
 		}
 
-        //parentLayer.parentPos = new Vector3(parentPos.x, parentPos.y, parentPos.z);
-
-        isDirty = false;
+        dirty = false;
 	}
 
 	public void reset() {
@@ -49,8 +53,6 @@ public class LatkFrame : MonoBehaviour {
 			}
 			brushStrokeList = new List<LatkStroke>();
 		}
-
-        //parentPos = Vector3.zero;
 	}
 
     public void setFrameBrightness(float _f) {

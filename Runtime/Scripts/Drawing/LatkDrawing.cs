@@ -43,10 +43,10 @@ public class LatkDrawing : MonoBehaviour {
 
     private void Update() {
         if (checkSelfDestruct) {
-            for (int i = 0; i < strokes.Count; i++) {
+            for (int i = strokes.Count - 1; i >= 0; i--) {
                 if (strokes[i].selfDestruct && Time.realtimeSinceStartup > strokes[i].birthTime + strokes[i].lifeTime) {
                     Destroy(strokes[i].gameObject);
-                    strokes.Remove(strokes[i]);
+                    strokes.RemoveAt(i);
                 }
             }
         }
@@ -61,11 +61,12 @@ public class LatkDrawing : MonoBehaviour {
     }
 
     public List<Vector3> filterMinDistance(List<Vector3> points) {
-        List<Vector3> returns = new List<Vector3>();
+        List<Vector3> returns = new List<Vector3>(points.Count);
         //returns.Add(points[0]);
+        float sqrMinDistance = minDistance * minDistance;
         int lastPoint = 0;
         for (int i = 1; i < points.Count; i++) {
-            if (Vector3.Distance(points[i], points[lastPoint]) >= minDistance) {
+            if ((points[i] - points[lastPoint]).sqrMagnitude >= sqrMinDistance) {
                 returns.Add(points[i]);
                 lastPoint = i;
             }

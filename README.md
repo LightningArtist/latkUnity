@@ -13,3 +13,9 @@ To include in a Unity git project as a submodule, go to your project root in the
 git submodule add https://github.com/LightningArtist/latkUnity ./Assets/latkUnity
 
 ```
+
+## Custom stroke rendering
+
+Strokes are rendered through the abstract `LatkStrokeRenderer` component rather than using the Unity LineRenderer directly. The default implementation, `LatkLineRenderer`, wraps a LineRenderer and is added automatically at runtime when a brush prefab has no `LatkStrokeRenderer`, so the included prefabs work unchanged.
+
+To render strokes with something else (mesh ribbons, particles, custom shaders, etc.), subclass `LatkStrokeRenderer`, implement its abstract methods (`updateGeometry`, `setWidth`, `setColor`, `setStrokeMaterial`, `setVisible`), and add your component to the brush prefab in place of the LineRenderer. `LatkStroke`, `TiltStroke`, and `QuillStroke` will use it automatically.
